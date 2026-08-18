@@ -118,3 +118,45 @@ describe("buildInlineSkillsContent", () => {
     }
   });
 });
+
+describe("scanMentions boundaries", () => {
+  function bare(name: string): MentionSkill {
+    return { name, filePath: `/skills/${name}/SKILL.md`, baseDir: `/skills/${name}` };
+  }
+  const skills = new Map(
+    ["design", "docs", "monitor", "html", "commit", "tdd"].map((n) => [n, bare(n)]),
+  );
+
+  // Regression: `$` shares its shape with variables in shell, PHP and JS, so
+  // pasted code used to load skills silently — ~1k tokens each, invisibly.
+  it.each([
+    'echo "$docs" >> out.txt',
+    'git commit -m "$commit"',
+    "$monitor->start();",
+    "if ($html) { render(); }",
+    "price=40$docs",
+    "path/to/$docs",
+    "$docsX",
+  ])("leaves ordinary code alone: %s", (text) => {
+    expect(scanMentions(text, skills)).toEqual([]);
+  });
+
+  it("still matches deliberate mentions", () => {
+    expect(scanMentions("polish it with $docs please", skills).map((s) => s.name)).toEqual(["docs"]);
+    expect(scanMentions("$docs", skills).map((s) => s.name)).toEqual(["docs"]);
+    expect(scanMentions("use $docs.", skills).map((s) => s.name)).toEqual(["docs"]);
+    expect(scanMentions("(use $docs)", skills).map((s) => s.name)).toEqual(["docs"]);
+  });
+
+  it("matches when unspaced CJK text surrounds the mention", () => {
+    expect(scanMentions("帮我$tdd做这个", skills).map((s) => s.name)).toEqual(["tdd"]);
+    expect(scanMentions("帮我$tdd", skills).map((s) => s.name)).toEqual(["tdd"]);
+    expect(scanMentions("$tdd做这个", skills).map((s) => s.name)).toEqual(["tdd"]);
+  });
+
+  it("honours a configured trigger", () => {
+    expect(scanMentions("run @@tdd now", skills, "@@").map((s) => s.name)).toEqual(["tdd"]);
+    expect(scanMentions("run $tdd now", skills, "@@")).toEqual([]);
+    expect(scanMentions("$design = new Design();", skills, "@@")).toEqual([]);
+  });
+});

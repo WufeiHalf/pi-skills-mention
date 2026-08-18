@@ -120,3 +120,48 @@ describe("createMentionAutocompleteProvider", () => {
     expect(res).toBeNull(); // makeSlashInner returns null; our wrapper must not rewrite /rel
   });
 });
+
+describe("configurable trigger", () => {
+  const skills = index(tdd, codeReview);
+
+  function provider(trigger?: string, inner: AutocompleteProvider = makeInner()) {
+    return createMentionAutocompleteProvider(inner, { getSkills: () => skills, trigger });
+  }
+
+  it("defaults to $ when no trigger is configured", () => {
+    expect(provider().triggerCharacters).toEqual(["$"]);
+  });
+
+  it("registers the first character of a multi-character trigger", () => {
+    expect(provider("@@").triggerCharacters).toEqual(["@"]);
+  });
+
+  it("suggests against the configured trigger", async () => {
+    const res = await provider("@@").getSuggestions(["use @@cod"], 0, 9, {
+      signal: new AbortController().signal,
+    });
+    expect(res).not.toBeNull();
+    expect(res!.prefix).toBe("@@cod");
+    expect(res!.items.map((i) => i.value)).toContain("@@code-review");
+  });
+
+  it("leaves a lone @ to the wrapped provider when the trigger is @@", async () => {
+    const fileInner: AutocompleteProvider = {
+      getSuggestions: async () => ({ items: [{ value: "@src/main.ts", label: "src/main.ts" }], prefix: "@" }),
+      applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+    };
+    const res = await provider("@@", fileInner).getSuggestions(["look at @"], 0, 9, {
+      signal: new AbortController().signal,
+    });
+    expect(res!.items.map((i) => i.value)).toEqual(["@src/main.ts"]);
+  });
+
+  it("forwards shouldTriggerFileCompletion to the wrapped provider", () => {
+    const gated: AutocompleteProvider = {
+      getSuggestions: async () => null,
+      applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+      shouldTriggerFileCompletion: () => false,
+    };
+    expect(provider("$", gated).shouldTriggerFileCompletion?.(["x"], 0, 1)).toBe(false);
+  });
+});

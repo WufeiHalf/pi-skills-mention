@@ -1,26 +1,30 @@
 /**
- * pi-skills-mention — Codex-style `$skill-name` mentions for pi.
+ * pi-skills-mention — Codex-style skill mentions for pi.
  *
  * Adds two things to pi:
  *
  *  1. **Runtime skill loading.** Any `$skill-name` written anywhere in a
  *     prompt (not just at the start) loads that skill's full instructions
- *     before the agent runs. You can mention many skills in one message, mix
- *     them with ordinary text, and re-mention in later turns:
+ *     before the agent runs. You can mention many skills in one message and
+ *     mix them with ordinary text:
  *
  *         $code-review 与 $humanize 帮我审查今天下午改的 auth 模块，并把结论润色成人话。
  *
  *     The prompt itself is **never rewritten**: pi stores and displays exactly
- *     what you typed (with the `$skill` mentions), so `/fuck`-style recovery,
- *     rewind and re-editing always work on your original text. The skill
- *     contents are injected as a separate custom message right before the
- *     agent starts, and the TUI renders a compact "loaded skills" line for it
- *     (`ctrl+o` expands the full contents).
+ *     what you typed, so `/fuck`-style recovery, rewind and re-editing always
+ *     work on your original text. The skill contents are injected as a
+ *     separate custom message right before the agent starts, and the TUI
+ *     renders a compact "loaded skills" line for it (`ctrl+o` expands).
  *
- *  2. **TUI autocompletion.** Type `$` in the input editor and a live list of
- *     mentionable skills appears, filtered as you type — Codex's `$` feel.
+ *  2. **TUI autocompletion.** Type the trigger in the input editor and a live
+ *     list of mentionable skills appears, filtered as you type.
  *
- * Escape hatch: `$$name` stays a literal `$name` (never loaded).
+ * The trigger defaults to `$` and is configurable — see `settings.ts`. A
+ * doubled sigil such as `@@` avoids the shape single-character triggers share
+ * with ordinary code (`$design = ...`, `echo "$docs"`).
+ *
+ * Escape hatch: any non-whitespace character in front makes the mention
+ * literal, so `$$name` and `\$name` both stay text.
  */
 
 import type { ExtensionAPI, ExtensionContext, ParsedSkillBlock } from "@earendil-works/pi-coding-agent";
@@ -30,6 +34,7 @@ import { captureSessionSkills, getMentionSkills } from "./discover.js";
 import { scanMentions } from "./mention.js";
 import { buildInlineSkillsContent, type MentionSkill } from "./skill-registry.js";
 import { createMentionAutocompleteProvider } from "./autocomplete.js";
+import { DEFAULT_TRIGGER, loadMentionSettings } from "./settings.js";
 
 /** customType of the injected skill-content message (also stored in the session). */
 const INLINE_SKILLS_MESSAGE_TYPE = "skills-mention";
@@ -41,6 +46,19 @@ interface InlineSkillsDetails {
 
 export default function (pi: ExtensionAPI) {
   let cwd = process.cwd();
+
+  // Configured mention trigger, refreshed once per session so an edited
+  // config takes effect on /reload without restarting pi.
+  let trigger = DEFAULT_TRIGGER;
+  let pendingWarning: string | undefined;
+
+  function refreshSettings(): void {
+    const loaded = loadMentionSettings();
+    trigger = loaded.settings.trigger;
+    pendingWarning = loaded.warning;
+  }
+
+  refreshSettings();
 
   // Skills mentioned in the most recent input, still waiting to be injected.
   let pendingSkills: MentionSkill[] = [];
@@ -127,7 +145,7 @@ export default function (pi: ExtensionAPI) {
     };
   });
 
-  // Scan `$skill` mentions in user input. The text itself is never rewritten —
+  // Scan mentions in user input. The text itself is never rewritten —
   // pi stores and restores exactly what the user typed, so prompt recovery
   // (/fuck etc.), rewind and re-editing all see the original mentions.
   pi.on("input", async (event, ctx) => {
@@ -137,7 +155,7 @@ export default function (pi: ExtensionAPI) {
     const skills = getMentionSkills(cwd);
     if (skills.size === 0) return;
 
-    const mentioned = scanMentions(event.text, skills);
+    const mentioned = scanMentions(event.text, skills, trigger);
     if (mentioned.length === 0) return;
 
     pendingSkills = mentioned;
@@ -147,12 +165,24 @@ export default function (pi: ExtensionAPI) {
     return { action: "transform", text: event.text };
   });
 
-  // Register the `$`-triggered skill autocomplete once the session is up. The
+  // Register the trigger-driven skill autocomplete once the session is up. The
   // provider wrapper is registered once per session and re-resolves the skill
   // index live, so newly added skills appear without a restart. Guarded to
   // interactive/RPC callers that actually host an editor autocomplete.
   let autocompleteInstalled = false;
   pi.on("session_start", async (_event, ctx) => {
+    refreshSettings();
+    if (pendingWarning) {
+      const warning = pendingWarning;
+      pendingWarning = undefined;
+      // A bad config must never be silent: notify where there is a UI to
+      // notify, fall back to stderr for headless runs.
+      if (ctx.hasUI) {
+        ctx.ui.notify(`skill-mentions: ${warning}`, "warning");
+      } else {
+        console.error(`[pi-skills-mention] ${warning}`);
+      }
+    }
     if (autocompleteInstalled) return;
     if (ctx.mode !== "tui" && ctx.mode !== "rpc") return;
     autocompleteInstalled = true;
@@ -160,6 +190,7 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.addAutocompleteProvider((current) =>
         createMentionAutocompleteProvider(current, {
           getSkills: () => getMentionSkills(ctx.cwd),
+          trigger,
         }),
       );
     } catch {
